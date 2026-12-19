@@ -1,0 +1,62 @@
+name: Laboratory 15 Firmware
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Host tests
+        run: make test
+      - name: Cold build
+        run: |
+          start=$(date +%s%3N)
+          bash scripts/toolchain.sh
+          export PATH="$PWD/.tools/bin:$PATH"
+          avr-gcc --version
+          make -B
+          echo "cold_ms=$(($(date +%s%3N)-start))" | tee build/cold.txt
+          cp build/firmware.bin "$RUNNER_TEMP/cold.bin"
+      - uses: actions/cache/save@v5
+        with:
+          path: .tools
+          key: avr15-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Start warm timer
+        run: |
+          mv .tools "$RUNNER_TEMP/original-tools"
+          echo "START_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v5
+        with:
+          path: .tools
+          key: avr15-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Warm build
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          make -B
+          echo "warm_ms=$(($(date +%s%3N)-START_MS))" | tee build/warm.txt
+          cmp "$RUNNER_TEMP/cold.bin" build/firmware.bin
+          echo "PASS: identical builds"
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - name: Check firmware
+        run: |
+          bash scripts/inspect.sh
+          echo "version=1.0.$GITHUB_RUN_NUMBER" > build/metadata.txt
+          echo "commit=$GITHUB_SHA" >> build/metadata.txt
+          date -u '+utc=%FT%TZ' >> build/metadata.txt
+          avr-gcc --version | head -1 >> build/metadata.txt
+          cat build/metadata.txt
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-mega2560
+          path: |
+            build/firmware.*
+            build/*.txt
+          if-no-files-found: error
+          retention-days: 30
